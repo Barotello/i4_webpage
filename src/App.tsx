@@ -39,6 +39,14 @@ const FAMILIES = PRODUCT_FAMILIES.map((family) => {
 
 const SECTION_IDS = ['anasayfa', 'hakkimizda', 'hizmetler', 'urunler', 'referanslar', 'ekibimiz', 'iletisim'];
 
+// Hizmet kartlarının sağ altındaki kısa etiketler.
+const SERVICE_PILLS: Record<ServiceTab, string> = {
+  'yazilim-gelistirme': 'Web, masaüstü, mobil',
+  'muhendislik-danismanligi': 'Zemin ve temel',
+  'saha-hizmetleri': 'İHA ve lazer tarama',
+  'yazilim-distributorlugu': 'GEO5',
+};
+
 const TERRAIN_MODES: [TerrainMode, string][] = [
   ['hybrid', 'Eş yükselti'],
   ['pointcloud', 'Nokta bulutu'],
@@ -100,13 +108,16 @@ function teamSentence(member: TeamMember) {
   return `${member.name}, İ4'te ${roles} olarak görev yapıyor.`;
 }
 
-function MediaItem({ item }: { item: ServiceDetailItem }) {
+// Kaydırma animasyonlarında sıra gecikmesi: --d değeri CSS'te milisaniyeye çevrilir.
+const stagger = (n: number) => ({ '--d': n }) as React.CSSProperties;
+
+function MediaItem({ item, index = 0 }: { item: ServiceDetailItem; index?: number }) {
   return (
-    <article className="media-item">
+    <article className="media-item" data-reveal="up" style={stagger(index)}>
       <div className="media-thumb">
         <img src={item.image} alt="" loading="lazy" />
+        <h4>{item.title}</h4>
       </div>
-      <h4>{item.title}</h4>
       <p>{item.description}</p>
     </article>
   );
@@ -129,7 +140,6 @@ export function App() {
 
   const progressRef = useRef<HTMLDivElement | null>(null);
   const modeSwitchRef = useSlidingIndicator<HTMLDivElement>(terrainMode);
-  const serviceTabsRef = useSlidingIndicator<HTMLDivElement>(activeServiceTab);
 
   // Kaydırma takibi: üst çubuk durumu, ilerleme çizgisi, etkin bölüm
   useEffect(() => {
@@ -156,22 +166,56 @@ export function App() {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  // Bölüm başlıkları görünür olduğunda çizgi çekilir, başlık yerine oturur
+  // Kaydırdıkça beliren öğeler. Bölüm başlıkları `.reveal` ile, diğer bileşenler
+  // `data-reveal` ile işaretlenir; sekme ya da filtre değişince sonradan eklenen
+  // öğeler de izlenir. Durum sınıf yerine özniteliğe yazılır ki React'in className
+  // güncellemeleri onu silmesin.
   useEffect(() => {
+    const PENDING = '.reveal:not(.visible), [data-reveal]:not([data-in])';
+
+    const reveal = (el: Element) => {
+      if (el.hasAttribute('data-reveal')) el.setAttribute('data-in', '');
+      else el.classList.add('visible');
+      observer.unobserve(el);
+    };
+
+    // Alt kenardan pay bırakılır: öğe ekranın içine biraz girdikten sonra
+    // tetiklenir, böylece kayarak gelişi ekranın dışında bitmez.
     const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('visible');
-            observer.unobserve(entry.target);
-          }
-        });
-      },
-      { threshold: 0.2, rootMargin: '0px 0px -8% 0px' }
+      (entries) => entries.forEach((entry) => entry.isIntersecting && reveal(entry.target)),
+      { threshold: 0, rootMargin: '0px 0px -15% 0px' }
     );
 
-    document.querySelectorAll('.reveal').forEach((el) => observer.observe(el));
-    return () => observer.disconnect();
+    const watch = (root: ParentNode) => root.querySelectorAll(PENDING).forEach((el) => observer.observe(el));
+    watch(document);
+
+    const mutations = new MutationObserver((records) => {
+      records.forEach((record) =>
+        record.addedNodes.forEach((node) => {
+          if (!(node instanceof HTMLElement)) return;
+          if (node.matches(PENDING)) observer.observe(node);
+          watch(node);
+        })
+      );
+    });
+    mutations.observe(document.body, { childList: true, subtree: true });
+
+    // Sayfanın sonunda alt pay hiç aşılamayabilir (ör. alt bilgi); sona
+    // gelindiğinde ekranda kalan her şey gösterilir.
+    const onScrollEnd = () => {
+      if (window.innerHeight + window.scrollY < document.documentElement.scrollHeight - 2) return;
+      document.querySelectorAll(PENDING).forEach((el) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.top < window.innerHeight && rect.bottom > 0) reveal(el);
+      });
+    };
+    window.addEventListener('scroll', onScrollEnd, { passive: true });
+
+    return () => {
+      observer.disconnect();
+      mutations.disconnect();
+      window.removeEventListener('scroll', onScrollEnd);
+    };
   }, []);
 
   const activeFamily = FAMILIES.find((f) => f.id === productFilter)!;
@@ -191,7 +235,6 @@ export function App() {
   }, [activeFamily, productQuery]);
 
   const geo5Product = useMemo(() => PRODUCTS.find((p) => p.id === 'geo5')!, []);
-  const activeService = CORE_SERVICES.find((s) => s.id === activeServiceTab)!;
 
   const selectFamily = (id: ProductFilter) => {
     setProductFilter(id);
@@ -216,6 +259,11 @@ export function App() {
       document.getElementById('urunler')?.scrollIntoView({ behavior: 'smooth' });
       setTimeout(() => setSelectedProduct(found), 220);
     }
+  };
+
+  const selectService = (tab: ServiceTab) => {
+    setActiveServiceTab(tab);
+    document.getElementById('service-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
 
   const onServiceTabKey = (e: React.KeyboardEvent) => {
@@ -253,7 +301,7 @@ export function App() {
     <>
       <div className="scroll-progress" ref={progressRef} aria-hidden="true" />
 
-      <header className={`navbar ${scrolled || mobileMenuOpen ? 'solid' : ''}`}>
+      <header className={`navbar${scrolled ? ' is-glass' : ''}${mobileMenuOpen ? ' menu-open' : ''}`}>
         <div className="container nav-inner">
           <a href="#anasayfa" className="brand-link" aria-label={`${SITE_META.shortName} anasayfa`}>
             {brand}
@@ -431,7 +479,7 @@ export function App() {
             </header>
 
             <div className="about-grid">
-              <div className="about-text">
+              <div className="about-text" data-reveal="left">
                 <p className="about-lead">{ABOUT_DATA.lead}</p>
                 {ABOUT_DATA.paragraphs.map((p, idx) => (
                   <p key={idx}>{p}</p>
@@ -439,8 +487,8 @@ export function App() {
               </div>
 
               <ul className="pillar-list">
-                {ABOUT_DATA.pillars.map((pillar) => (
-                  <li key={pillar.index}>
+                {ABOUT_DATA.pillars.map((pillar, i) => (
+                  <li key={pillar.index} data-reveal="right" style={stagger(i)}>
                     <h3>{pillar.title}</h3>
                     <p>{pillar.subtitle}</p>
                   </li>
@@ -461,50 +509,60 @@ export function App() {
               </p>
             </header>
 
-            <div
-              className="service-tabs slider-host"
-              ref={serviceTabsRef}
-              role="tablist"
-              aria-label="Hizmet alanları"
-              onKeyDown={onServiceTabKey}
-            >
-              <span className="slider-ind" aria-hidden="true" />
-              {CORE_SERVICES.map((svc) => {
+            <div className="service-cards" role="tablist" aria-label="Hizmet alanları" onKeyDown={onServiceTabKey}>
+              {CORE_SERVICES.map((svc, i) => {
                 const isActive = activeServiceTab === svc.id;
                 return (
-                  <button
+                  <article
                     key={svc.id}
-                    id={`tab-${svc.id}`}
-                    role="tab"
-                    aria-selected={isActive}
-                    aria-controls="service-panel"
-                    tabIndex={isActive ? 0 : -1}
-                    data-active={isActive}
-                    className="service-tab"
-                    onClick={() => setActiveServiceTab(svc.id)}
+                    className={`service-card tone-${svc.id} ${isActive ? 'active' : ''}`}
+                    data-reveal="up"
+                    style={stagger(i)}
                   >
-                    <span className="service-tab-title">{svc.title}</span>
-                    <span className="service-tab-desc">{svc.summary}</span>
-                  </button>
+                    <span
+                      className="service-art"
+                      style={{ backgroundImage: `url(${svc.image})` }}
+                      aria-hidden="true"
+                    />
+                    <div className="service-top">
+                      <h3 className="service-name" id={`service-name-${svc.id}`}>
+                        {svc.title}
+                      </h3>
+                      <button
+                        type="button"
+                        id={`tab-${svc.id}`}
+                        role="tab"
+                        aria-selected={isActive}
+                        aria-controls="service-panel"
+                        aria-labelledby={`service-name-${svc.id}`}
+                        tabIndex={isActive ? 0 : -1}
+                        className="card-open"
+                        onClick={() => selectService(svc.id)}
+                      >
+                        <ArrowUpRight size={22} />
+                      </button>
+                    </div>
+                    <p className="service-summary">{svc.summary}</p>
+                    <span className="card-pill">{SERVICE_PILLS[svc.id]}</span>
+                  </article>
                 );
               })}
             </div>
 
             <div
               id="service-panel"
+              data-reveal="up"
               className="service-panel"
               role="tabpanel"
               aria-labelledby={`tab-${activeServiceTab}`}
             >
               <div key={activeServiceTab} className="panel-enter">
-                <p className="panel-summary">{activeService.summary}</p>
-
                 {activeServiceTab === 'yazilim-gelistirme' && (
                   <>
                     <h3 className="panel-heading">Geliştirdiğimiz platformlar</h3>
                     <div className="platform-strip">
-                      {SOFTWARE_DEV_DETAIL.platforms.map((pl) => (
-                        <div key={pl.name} className="platform-item">
+                      {SOFTWARE_DEV_DETAIL.platforms.map((pl, i) => (
+                        <div key={pl.name} className="platform-item" data-reveal="up" style={stagger(i)}>
                           <span
                             className="platform-icon"
                             style={{ '--icon': `url(${pl.image})` } as React.CSSProperties}
@@ -520,15 +578,15 @@ export function App() {
 
                     <h3 className="panel-heading">Kullandığımız yöntemler</h3>
                     <div className="media-grid cols-4">
-                      {SOFTWARE_DEV_DETAIL.methods.map((item) => (
-                        <MediaItem key={item.title} item={item} />
+                      {SOFTWARE_DEV_DETAIL.methods.map((item, i) => (
+                        <MediaItem key={item.title} item={item} index={i} />
                       ))}
                     </div>
 
                     <h3 className="panel-heading">Mühendislik uygulamaları</h3>
                     <div className="media-grid cols-3">
-                      {SOFTWARE_DEV_DETAIL.engineeringApps.map((item) => (
-                        <MediaItem key={item.title} item={item} />
+                      {SOFTWARE_DEV_DETAIL.engineeringApps.map((item, i) => (
+                        <MediaItem key={item.title} item={item} index={i} />
                       ))}
                     </div>
                   </>
@@ -538,8 +596,8 @@ export function App() {
                   <>
                     <h3 className="panel-heading">Zemin ve temel mühendisliği danışmanlığı</h3>
                     <div className="media-grid cols-3">
-                      {CONSULTING_DETAIL.map((item) => (
-                        <MediaItem key={item.title} item={item} />
+                      {CONSULTING_DETAIL.map((item, i) => (
+                        <MediaItem key={item.title} item={item} index={i} />
                       ))}
                     </div>
                   </>
@@ -549,8 +607,8 @@ export function App() {
                   <>
                     <h3 className="panel-heading">İHA, RTK drone, yersel lazer tarama ve 3B sanal tur</h3>
                     <div className="media-grid cols-4">
-                      {FIELD_SERVICES_DETAIL.map((item) => (
-                        <MediaItem key={item.title} item={item} />
+                      {FIELD_SERVICES_DETAIL.map((item, i) => (
+                        <MediaItem key={item.title} item={item} index={i} />
                       ))}
                     </div>
                   </>
@@ -558,7 +616,7 @@ export function App() {
 
                 {activeServiceTab === 'yazilim-distributorlugu' && (
                   <div className="geo5-grid">
-                    <div>
+                    <div data-reveal="left">
                       <h3 className="panel-heading">GEO5 geoteknik analiz ve tasarım programı</h3>
                       <p className="geo5-desc">
                         Fine Software tarafından geliştirilen GEO5 yazılımının Türkiye distribütörüyüz. GEO5,
@@ -585,11 +643,11 @@ export function App() {
                       </div>
                     </div>
 
-                    <div>
+                    <div data-reveal="right" style={stagger(1)}>
                       <h3 className="panel-heading">
                         Özellikler <span className="count">{geo5Product.features.length}</span>
                       </h3>
-                      <ul className="feature-list">
+                      <ul className="chip-list">
                         {geo5Product.features.map((feat, i) => (
                           <li key={i}>{feat}</li>
                         ))}
@@ -614,12 +672,17 @@ export function App() {
             </header>
 
             <div className="family-grid">
-              {FAMILIES.map((family) => {
+              {FAMILIES.map((family, i) => {
                 const isActive = !searching && productFilter === family.id;
                 const shown = family.products.slice(0, 3);
                 const rest = family.products.length - shown.length;
                 return (
-                  <article key={family.id} className={`family-card tone-${family.id} ${isActive ? 'active' : ''}`}>
+                  <article
+                    key={family.id}
+                    className={`family-card tone-${family.id} ${isActive ? 'active' : ''}`}
+                    data-reveal="up"
+                    style={stagger(i % 2)}
+                  >
                     <span
                       className="family-art"
                       style={{ backgroundImage: `url(${family.art})` }}
@@ -629,7 +692,7 @@ export function App() {
                       <h3 className="family-name">{family.name}</h3>
                       <button
                         type="button"
-                        className="family-open"
+                        className="card-open"
                         aria-pressed={isActive}
                         aria-label={`${family.name}: ${family.products.length} ürünü göster`}
                         onClick={() => selectFamily(family.id)}
@@ -656,14 +719,14 @@ export function App() {
                         ))}
                         {rest > 0 && <span className="family-more">+{rest} ürün</span>}
                       </div>
-                      <span className="family-pill">{family.platforms.join(', ')}</span>
+                      <span className="card-pill">{family.platforms.join(', ')}</span>
                     </div>
                   </article>
                 );
               })}
             </div>
 
-            <div id="urun-listesi" className="filter-bar">
+            <div id="urun-listesi" className="filter-bar" data-reveal="up">
               <h3 className="list-title" aria-live="polite">
                 {searching ? 'Arama sonuçları' : activeFamily.name}
                 <span className="count">{filteredProducts.length}</span>
@@ -686,7 +749,8 @@ export function App() {
                 <article
                   key={product.id}
                   className="product-card"
-                  style={{ '--i': Math.min(i, 8) } as React.CSSProperties}
+                  data-reveal="up"
+                  style={stagger(i % 3)}
                   onClick={() => setSelectedProduct(product)}
                   role="button"
                   tabIndex={0}
@@ -731,10 +795,16 @@ export function App() {
             </header>
 
             <ul className="refs-grid">
-              {REFERENCES.map((ref) => {
+              {REFERENCES.map((ref, i) => {
                 const isWhiteLogo = ref.logo.includes('enerjisa_logo_white');
                 return (
-                  <li key={ref.logo} className={`ref-cell ${isWhiteLogo ? 'on-blue' : ''}`} title={ref.name}>
+                  <li
+                    key={ref.logo}
+                    className={`ref-cell ${isWhiteLogo ? 'on-blue' : ''}`}
+                    title={ref.name}
+                    data-reveal="up"
+                    style={stagger(i * 0.6)}
+                  >
                     <img src={ref.logo} alt={ref.name} loading="lazy" />
                   </li>
                 );
@@ -763,6 +833,8 @@ export function App() {
                   <article
                     key={member.name}
                     className={`team-card tone-${(i + Math.floor(i / 3)) % 3} ${flipped ? 'flipped' : ''}`}
+                    data-reveal="up"
+                    style={stagger(i % 3)}
                     onMouseLeave={() => setFlippedMember((cur) => (cur === member.name ? null : cur))}
                   >
                     <button
@@ -810,7 +882,7 @@ export function App() {
             </header>
 
             <div className="contact-grid">
-              <div className="contact-info">
+              <div className="contact-info" data-reveal="left">
                 <h3 className="contact-company">{SITE_META.fullTitle}</h3>
 
                 <dl className="contact-list">
@@ -855,7 +927,7 @@ export function App() {
                 </p>
               </div>
 
-              <div className="contact-form-panel">
+              <div className="contact-form-panel" data-reveal="right" style={stagger(1)}>
                 <h3>Teklif, demo veya mühendislik danışmanlığı talebi</h3>
                 <p className="form-intro">
                   SahaGözü, GEO5 lisanslama, yazılım geliştirme veya geoteknik danışmanlık projeleriniz için
@@ -942,7 +1014,7 @@ export function App() {
       {/* ================= FOOTER ================= */}
       <footer className="footer">
         <div className="container">
-          <div className="footer-grid">
+          <div className="footer-grid" data-reveal="up">
             <div>
               <div className="brand-link footer-brand">{brand}</div>
               <p className="footer-title">{SITE_META.fullTitle}</p>

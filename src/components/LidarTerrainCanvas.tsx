@@ -268,10 +268,44 @@ export const LidarTerrainCanvas: React.FC<LidarTerrainCanvasProps> = ({ mode, in
     pointCloud.frustumCulled = false;
     group.add(pointCloud);
 
-    // 3. İHA: gövde, uçuş rotası ve zemine inen lazer hattı
-    const droneGeom = new THREE.OctahedronGeometry(0.17, 0);
-    const droneMat = new THREE.MeshBasicMaterial({ color: SIGNAL, transparent: true, opacity: 0 });
-    const drone = new THREE.Mesh(droneGeom, droneMat);
+    // 3. İHA: dört pervaneli sade bir gövde, uçuş rotası ve zemine inen lazer hattı
+    const drone = new THREE.Group();
+    drone.rotation.order = 'YXZ';
+    const droneParts: { geom: THREE.BufferGeometry; mat: THREE.MeshBasicMaterial; base: number }[] = [];
+    const addPart = (geom: THREE.BufferGeometry, color: number, base: number) => {
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: base === 1,
+      });
+      const mesh = new THREE.Mesh(geom, mat);
+      drone.add(mesh);
+      droneParts.push({ geom, mat, base });
+      return mesh;
+    };
+
+    const ARM = 0.29;
+    addPart(new THREE.BoxGeometry(0.22, 0.075, 0.14), SIGNAL, 1); // gövde
+    addPart(new THREE.SphereGeometry(0.042, 12, 8), LINE, 1).position.y = -0.065; // kamera
+    const blades: THREE.Mesh[] = [];
+    for (let i = 0; i < 4; i++) {
+      const a = Math.PI / 4 + (i * Math.PI) / 2;
+      const x = Math.cos(a) * ARM;
+      const z = Math.sin(a) * ARM;
+      const arm = addPart(new THREE.BoxGeometry(ARM, 0.024, 0.032), LINE, 1);
+      arm.position.set(x / 2, 0, z / 2);
+      arm.rotation.y = -a;
+      // Dönen pervanenin bıraktığı iz + pervanenin kendisi
+      const disc = addPart(new THREE.CircleGeometry(0.125, 28), LINE, 0.26);
+      disc.rotation.x = -Math.PI / 2;
+      disc.position.set(x, 0.04, z);
+      const blade = addPart(new THREE.BoxGeometry(0.24, 0.008, 0.028), LINE, 0.9);
+      blade.position.set(x, 0.042, z);
+      blades.push(blade);
+    }
+    drone.scale.setScalar(1.45);
     group.add(drone);
 
     const pathPoints: THREE.Vector3[] = [];
@@ -390,7 +424,9 @@ export const LidarTerrainCanvas: React.FC<LidarTerrainCanvasProps> = ({ mode, in
       shared.uReveal.value = -TERRAIN_RADIUS - 1 + eased * (TERRAIN_SIZE + 2);
       shared.uFront.value = 1 - smooth(-0.5, 0.2, afterReveal);
       shared.uFoot.value = settled;
-      droneMat.opacity = settled;
+      droneParts.forEach((part) => {
+        part.mat.opacity = settled * part.base;
+      });
       beamMat.opacity = settled * 0.75;
       pathMat.opacity = settled * 0.5;
 
@@ -405,10 +441,17 @@ export const LidarTerrainCanvas: React.FC<LidarTerrainCanvasProps> = ({ mode, in
       const angle = Math.max(0, afterReveal) * 0.3;
       const dx = Math.cos(angle) * ORBIT_X;
       const dz = Math.sin(angle) * ORBIT_Z;
-      drone.position.set(dx, FLIGHT_ALTITUDE, dz);
-      drone.rotation.y = elapsed * 1.6;
+      const altitude = FLIGHT_ALTITUDE + Math.sin(elapsed * 1.7) * 0.05;
+      drone.position.set(dx, altitude, dz);
+      // Burun uçuş yönüne bakar; ileri doğru hafif eğim ve dönüşe yatış
+      drone.rotation.y = -Math.atan2(Math.cos(angle) * ORBIT_Z, -Math.sin(angle) * ORBIT_X);
+      drone.rotation.z = -0.12;
+      drone.rotation.x = 0.1;
+      blades.forEach((blade, i) => {
+        blade.rotation.y = elapsed * (i % 2 ? -31 : 31);
+      });
       shared.uDrone.value.set(dx, dz);
-      beamPos.setXYZ(0, dx, FLIGHT_ALTITUDE - 0.2, dz);
+      beamPos.setXYZ(0, dx, altitude - 0.09, dz);
       beamPos.setXYZ(1, dx, elevationAt(dx, dz), dz);
       beamPos.needsUpdate = true;
 
@@ -436,8 +479,10 @@ export const LidarTerrainCanvas: React.FC<LidarTerrainCanvasProps> = ({ mode, in
       surfaceMat.dispose();
       pointsGeom.dispose();
       pointsMat.dispose();
-      droneGeom.dispose();
-      droneMat.dispose();
+      droneParts.forEach((part) => {
+        part.geom.dispose();
+        part.mat.dispose();
+      });
       pathGeom.dispose();
       pathMat.dispose();
       beamGeom.dispose();
